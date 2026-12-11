@@ -1,11 +1,11 @@
 # discord-phoenix-mcp
 
-A **zero-dependency, local MCP server** (31 tools) that gives any AI agent (**Claude Code, Claude Desktop, Codex, Antigravity, Gemini CLI, Cursor, VS Code**, or any Streamable HTTP MCP client) full live control over your Discord account through **Discord Phoenix + [Sunbird](https://github.com/sunbird-tools/sunbird)** — **with zero Discord tokens stored anywhere**.
+A **zero-dependency, local MCP server** (32 tools) that gives any AI agent (**Claude Code, Claude Desktop, Codex, Antigravity, Gemini CLI, Cursor, VS Code**, or any Streamable HTTP MCP client) full live control over your Discord account through **Discord Phoenix + [Sunbird](https://github.com/sunbird-tools/sunbird)** — **with zero Discord tokens stored anywhere**.
 
 ## Highlights
 
 - **1-command turnkey install**: installs the Sunbird plugin and auto-registers the `discord` MCP server across all detected AI clients on Windows, macOS, and Linux.
-- **Full Discord capabilities (31 tools)**: read & search any server/DM, send messages & **upload images/videos/files**, edit/delete/pin messages, **add/remove/list reactions**, create **native polls & threads**, list/search/upload/delete **custom emojis & stickers**, **change your avatar (profile picture), banner, bio, nickname, and online/custom status**, inspect profiles/roles, manage roles, and create channels/invites.
+- **Full Discord capabilities (32 tools)**: read & search any server/DM, send messages & **upload images/videos/files**, edit/delete/pin messages, **add/remove/list reactions**, create **native polls & threads**, list/search/upload/delete **custom emojis & stickers**, **change your avatar (profile picture), banner, bio, nickname, and online/custom status**, inspect profiles/roles, manage roles, and create channels/invites.
 - **Multi-client concurrent**: shared local loopback hub (`127.0.0.1:47622`), so Claude Code, Codex, Antigravity, Cursor, VS Code, etc. all talk to Discord simultaneously without port conflicts.
 - **Zero credentials stored & read-only toggle**: runs directly inside your local Discord client plugin with a single `Allow write actions` switch in Sunbird settings.
 - **Dual transport**: standard **stdio MCP** + **Streamable HTTP MCP** (`http://127.0.0.1:47622/mcp` and `http://127.0.0.1:47622/.well-known/mcp.json`).
@@ -36,7 +36,7 @@ Or type `/mcp` in Discord Phoenix.
 
 ---
 
-## Exposed MCP Tools (31)
+## Exposed MCP Tools (32)
 
 ### Discovery & Context
 | Tool | Read-only | Description |
