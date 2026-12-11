@@ -16,7 +16,12 @@ A **zero-dependency, local MCP server** (32 tools) that gives any AI agent (**Cl
 
 ### Prerequisites
 - [Node.js 18+](https://nodejs.org/)
-- **Discord Phoenix** launched with **[Sunbird](https://github.com/sunbird-tools/sunbird)** (or our turnkey fork [AlpaGit/sunbird](https://github.com/AlpaGit/sunbird/tree/alpa))
+- **Discord Phoenix** launched with **[Sunbird](https://github.com/sunbird-tools/sunbird)**
+  - **Windows 1-click all-in-one (Sunbird + MCP, no Rust needed)**:
+    ```powershell
+    irm https://github.com/AlpaGit/sunbird/releases/latest/download/install-sunbird-mcp.ps1 | iex
+    ```
+    *(Or download `sunbird-alpa-windows-x86_64.zip` from [AlpaGit/sunbird Releases](https://github.com/AlpaGit/sunbird/releases/latest) and run `install.bat`.)*
 
 ### Install everything automatically
 
