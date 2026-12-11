@@ -3,7 +3,7 @@
   "name": "io.github.AlpaGit/discord-phoenix-mcp",
   "title": "Discord Phoenix MCP",
   "description": "Local zero-dependency MCP server connecting any AI agent to your running Discord Phoenix (Sunbird) or Electron Discord (Vencord) client with zero credentials stored.",
-  "version": "1.0.0",
+  "version": "1.2.0",
   "repository": {
     "url": "https://github.com/AlpaGit/discord-phoenix-mcp",
     "source": "github"
@@ -12,7 +12,7 @@
     {
       "registryType": "npm",
       "identifier": "github:AlpaGit/discord-phoenix-mcp",
-      "version": "1.0.0",
+      "version": "1.2.0",
       "transport": {
         "type": "stdio"
       }

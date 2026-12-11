@@ -1,6 +1,6 @@
 {
   "name": "discord-phoenix-mcp",
-  "version": "1.0.0",
+  "version": "1.2.0",
   "description": "Local zero-dependency MCP server giving any AI agent (Claude Code, Codex, Antigravity, Cursor, VS Code, Claude Desktop) live read/search/send access to Discord Phoenix via Sunbird — with zero tokens stored.",
   "type": "module",
   "license": "MIT",

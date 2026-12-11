@@ -27,13 +27,15 @@ import { fileURLToPath } from "node:url";
 
 const SERVER_NAME = "discord";
 const PACKAGE_NAME = "discord-phoenix-mcp";
-const SERVER_VERSION = "1.0.0";
+const SERVER_VERSION = "1.2.0";
 const HUB_HOST = "127.0.0.1";
 const HUB_PORT = Number(process.env.DISCORD_MCP_PORT || 47622);
 const POLL_HOLD_MS = 25_000;
-const QUERY_TIMEOUT_MS = 40_000;
+const QUERY_TIMEOUT_MS = 45_000;
 const CONNECTED_TTL_MS = 35_000;
-const MAX_BODY_BYTES = 2 * 1024 * 1024;
+const MAX_BODY_BYTES = 20 * 1024 * 1024;
+const MAX_IMAGE_DATA_URI_BYTES = 12 * 1024 * 1024;
+const MAX_ATTACHMENT_BYTES = 100 * 1024 * 1024;
 const PROTOCOL_VERSIONS = ["2025-06-18", "2025-03-26", "2024-11-05"];
 const PLUGIN_FILENAME = "sunbird-discord-mcp.js";
 const LEGACY_PLUGIN_FILENAME = "sunbird-a1pa-bridge.js";
@@ -43,38 +45,31 @@ const NOTES_DIR = path.join(os.homedir(), "Documents", "discord-notes");
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
+const RO = { readOnlyHint: true, idempotentHint: true, openWorldHint: false };
+const RW = { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true };
+const DEL = { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true };
+
 const TOOLS = [
+  // --- Discovery & Status ---
   {
     name: "discord_status",
     description:
       "Check whether the local Discord plugin bridge (Sunbird on Discord Phoenix, or Vencord on Electron Discord) is currently connected and ready.",
-    inputSchema: {
-      type: "object",
-      properties: {},
-      additionalProperties: false,
-    },
-    annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: false },
+    inputSchema: { type: "object", properties: {}, additionalProperties: false },
+    annotations: RO,
   },
   {
     name: "discord_me",
     description:
-      "Show the currently logged-in Discord account and the server + channel/DM currently open in the Discord client.",
-    inputSchema: {
-      type: "object",
-      properties: {},
-      additionalProperties: false,
-    },
-    annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: false },
+      "Show the currently logged-in Discord account, avatar URL, and the server + channel/DM currently open in the Discord client.",
+    inputSchema: { type: "object", properties: {}, additionalProperties: false },
+    annotations: RO,
   },
   {
     name: "discord_guilds",
     description: "List all Discord servers (guilds) the user belongs to, with guild_id and name.",
-    inputSchema: {
-      type: "object",
-      properties: {},
-      additionalProperties: false,
-    },
-    annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: false },
+    inputSchema: { type: "object", properties: {}, additionalProperties: false },
+    annotations: RO,
   },
   {
     name: "discord_dms",
@@ -83,33 +78,25 @@ const TOOLS = [
     inputSchema: {
       type: "object",
       properties: {
-        limit: {
-          type: "integer",
-          minimum: 1,
-          maximum: 150,
-          description: "Maximum number of DMs to return (default 50, max 150).",
-        },
+        limit: { type: "integer", minimum: 1, maximum: 150, description: "Max DMs to return (default 50)." },
       },
       additionalProperties: false,
     },
-    annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: false },
+    annotations: RO,
   },
   {
     name: "discord_channels",
-    description:
-      "List text channels and threads in a Discord server, including channel_id, name, and topic.",
+    description: "List channels and threads in a Discord server, including channel_id, name, and topic.",
     inputSchema: {
       type: "object",
       properties: {
-        guild_id: {
-          type: "string",
-          description: "Discord server ID (from discord_guilds or discord_me).",
-        },
+        guild_id: { type: "string", description: "Discord server ID." },
+        include_voice: { type: "boolean", description: "Also include voice, stage, and category channels (default false)." },
       },
       required: ["guild_id"],
       additionalProperties: false,
     },
-    annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: false },
+    annotations: RO,
   },
   {
     name: "discord_members",
@@ -118,25 +105,16 @@ const TOOLS = [
     inputSchema: {
       type: "object",
       properties: {
-        query: {
-          type: "string",
-          description: "Optional name, username, or user ID substring filter.",
-        },
-        guild_id: {
-          type: "string",
-          description: "Optional server ID to search members inside that server instead of friends/cached users.",
-        },
-        limit: {
-          type: "integer",
-          minimum: 1,
-          maximum: 100,
-          description: "Maximum number of users to return (default 50, max 100).",
-        },
+        query: { type: "string", description: "Optional name, username, or user ID substring filter." },
+        guild_id: { type: "string", description: "Optional server ID to search members inside that server." },
+        limit: { type: "integer", minimum: 1, maximum: 100, description: "Max users to return (default 50)." },
       },
       additionalProperties: false,
     },
-    annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: false },
+    annotations: RO,
   },
+
+  // --- Reading, Searching & Details ---
   {
     name: "discord_read",
     description:
@@ -144,155 +122,562 @@ const TOOLS = [
     inputSchema: {
       type: "object",
       properties: {
-        channel_id: {
-          type: "string",
-          description: "Channel or DM ID to read messages from.",
-        },
-        limit: {
-          type: "integer",
-          minimum: 1,
-          maximum: 100,
-          description: "Number of messages to fetch (1 to 100, default 50).",
-        },
-        before: {
-          type: "string",
-          description: "Message ID cursor to paginate older messages.",
-        },
-        after: {
-          type: "string",
-          description: "Message ID cursor to paginate newer messages.",
-        },
-        around: {
-          type: "string",
-          description: "Message ID to read surrounding context around.",
-        },
+        channel_id: { type: "string", description: "Channel or DM ID to read messages from." },
+        limit: { type: "integer", minimum: 1, maximum: 100, description: "Number of messages to fetch (default 50)." },
+        before: { type: "string", description: "Message ID cursor for older messages." },
+        after: { type: "string", description: "Message ID cursor for newer messages." },
+        around: { type: "string", description: "Message ID to read surrounding context." },
       },
       required: ["channel_id"],
       additionalProperties: false,
     },
-    annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: false },
+    annotations: RO,
   },
   {
     name: "discord_search_guild",
     description:
-      "Run full-text message search across an entire Discord server (or filtered to one channel, author, or attachment type).",
+      "Run full-text message search across an entire Discord server (optionally filtered by channel, author, or attachment type).",
     inputSchema: {
       type: "object",
       properties: {
-        guild_id: {
-          type: "string",
-          description: "Discord server ID to search in.",
-        },
-        query: {
-          type: "string",
-          description: "Full-text search query.",
-        },
-        channel_id: {
-          type: "string",
-          description: "Optional channel ID filter inside the server.",
-        },
-        author_id: {
-          type: "string",
-          description: "Optional author user ID filter.",
-        },
-        has: {
-          type: "string",
-          enum: ["link", "embed", "file", "image", "video", "sound"],
-          description: "Optional Discord attachment/content filter.",
-        },
-        offset: {
-          type: "integer",
-          minimum: 0,
-          description: "Pagination offset (multiples of 25).",
-        },
+        guild_id: { type: "string", description: "Discord server ID to search in." },
+        query: { type: "string", description: "Full-text search query." },
+        channel_id: { type: "string", description: "Optional channel ID filter." },
+        author_id: { type: "string", description: "Optional author user ID filter." },
+        has: { type: "string", enum: ["link", "embed", "file", "image", "video", "sound"], description: "Optional content filter." },
+        offset: { type: "integer", minimum: 0, description: "Pagination offset (multiples of 25)." },
       },
       required: ["guild_id"],
       additionalProperties: false,
     },
-    annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: false },
+    annotations: RO,
   },
   {
     name: "discord_search_channel",
-    description:
-      "Run full-text message search inside a single Discord channel or DM.",
+    description: "Run full-text message search inside a single Discord channel or DM.",
     inputSchema: {
       type: "object",
       properties: {
-        channel_id: {
-          type: "string",
-          description: "Channel or DM ID to search in.",
-        },
-        query: {
-          type: "string",
-          description: "Full-text search query.",
-        },
-        author_id: {
-          type: "string",
-          description: "Optional author user ID filter.",
-        },
-        has: {
-          type: "string",
-          enum: ["link", "embed", "file", "image", "video", "sound"],
-          description: "Optional Discord attachment/content filter.",
-        },
-        offset: {
-          type: "integer",
-          minimum: 0,
-          description: "Pagination offset (multiples of 25).",
-        },
+        channel_id: { type: "string", description: "Channel or DM ID to search in." },
+        query: { type: "string", description: "Full-text search query." },
+        author_id: { type: "string", description: "Optional author user ID filter." },
+        has: { type: "string", enum: ["link", "embed", "file", "image", "video", "sound"], description: "Optional content filter." },
+        offset: { type: "integer", minimum: 0, description: "Pagination offset (multiples of 25)." },
       },
       required: ["channel_id"],
       additionalProperties: false,
     },
-    annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: false },
+    annotations: RO,
   },
+  {
+    name: "discord_pins",
+    description: "List all pinned messages in a Discord channel or DM.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        channel_id: { type: "string", description: "Channel or DM ID." },
+      },
+      required: ["channel_id"],
+      additionalProperties: false,
+    },
+    annotations: RO,
+  },
+  {
+    name: "discord_user_profile",
+    description:
+      "Fetch the detailed profile of any Discord user (bio, pronouns, avatar URL, mutual servers, connected accounts, and optional server nick/roles).",
+    inputSchema: {
+      type: "object",
+      properties: {
+        user_id: { type: "string", description: "Target Discord user ID." },
+        guild_id: { type: "string", description: "Optional server ID to also fetch their server nickname and roles." },
+      },
+      required: ["user_id"],
+      additionalProperties: false,
+    },
+    annotations: RO,
+  },
+  {
+    name: "discord_guild_info",
+    description:
+      "Fetch detailed info about a Discord server: description, approximate member/online counts, boost tier, icon URL, and full list of roles (with role_id and color).",
+    inputSchema: {
+      type: "object",
+      properties: {
+        guild_id: { type: "string", description: "Discord server ID." },
+      },
+      required: ["guild_id"],
+      additionalProperties: false,
+    },
+    annotations: RO,
+  },
+
+  // --- Messaging, Media, Reactions, Pins, Polls, Threads ---
   {
     name: "discord_send",
     description:
-      "Send a Markdown message to any Discord channel or DM as the user (automatically splits long messages and supports replying to a specific message ID).",
+      "Send a Markdown message (and/or stickers) to any Discord channel or DM. Automatically splits long messages (>1900 chars) and supports replying to a message ID.",
     inputSchema: {
       type: "object",
       properties: {
-        channel_id: {
-          type: "string",
-          description: "Destination channel or DM ID.",
+        channel_id: { type: "string", description: "Destination channel or DM ID." },
+        content: { type: "string", description: "Markdown text to send (can include custom emojis like <:name:id>)." },
+        reply_to: { type: "string", description: "Optional message ID to reply to." },
+        sticker_ids: {
+          type: "array",
+          items: { type: "string" },
+          maxItems: 3,
+          description: "Optional sticker IDs to attach (from discord_stickers).",
         },
-        content: {
-          type: "string",
-          description: "Markdown text to send.",
-        },
-        reply_to: {
-          type: "string",
-          description: "Optional message ID to reply to.",
-        },
+        suppress_embeds: { type: "boolean", description: "If true, suppresses link embeds on the sent message." },
       },
-      required: ["channel_id", "content"],
+      required: ["channel_id"],
       additionalProperties: false,
     },
-    annotations: {
-      readOnlyHint: false,
-      destructiveHint: false,
-      idempotentHint: false,
-      openWorldHint: true,
+    annotations: RW,
+  },
+  {
+    name: "discord_send_file",
+    description:
+      "Send one or more local files or remote image/media URLs (images, GIFs, videos, audio, PDFs, archives) to any Discord channel or DM, with an optional caption, spoiler flag, alt-text description, and reply_to.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        channel_id: { type: "string", description: "Destination channel or DM ID." },
+        file_path: {
+          type: "string",
+          description: "Path to a local file (or http(s):// URL) to upload. For multiple files, use the `files` array instead.",
+        },
+        filename: { type: "string", description: "Optional override filename for single file_path." },
+        description: { type: "string", description: "Optional alt-text description for single file_path." },
+        spoiler: { type: "boolean", description: "Mark single file_path as a spoiler (prefixes SPOILER_)." },
+        files: {
+          type: "array",
+          maxItems: 10,
+          description: "Upload multiple files in a single message (alternative to file_path).",
+          items: {
+            type: "object",
+            properties: {
+              path: { type: "string", description: "Local file path or http(s):// URL." },
+              filename: { type: "string", description: "Optional filename override." },
+              description: { type: "string", description: "Optional alt-text description." },
+              spoiler: { type: "boolean", description: "Mark this attachment as a spoiler." },
+            },
+            required: ["path"],
+            additionalProperties: false,
+          },
+        },
+        content: { type: "string", description: "Optional Markdown caption sent along with the file(s)." },
+        reply_to: { type: "string", description: "Optional message ID to reply to." },
+      },
+      required: ["channel_id"],
+      additionalProperties: false,
     },
+    annotations: RW,
+  },
+  {
+    name: "discord_edit_message",
+    description: "Edit the content of one of your existing Discord messages.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        channel_id: { type: "string", description: "Channel or DM ID." },
+        message_id: { type: "string", description: "ID of the message to edit." },
+        content: { type: "string", description: "New Markdown content." },
+      },
+      required: ["channel_id", "message_id", "content"],
+      additionalProperties: false,
+    },
+    annotations: RW,
+  },
+  {
+    name: "discord_delete_message",
+    description: "Delete a message in a Discord channel or DM (your own message, or any message if you have Manage Messages permission).",
+    inputSchema: {
+      type: "object",
+      properties: {
+        channel_id: { type: "string", description: "Channel or DM ID." },
+        message_id: { type: "string", description: "ID of the message to delete." },
+      },
+      required: ["channel_id", "message_id"],
+      additionalProperties: false,
+    },
+    annotations: DEL,
+  },
+  {
+    name: "discord_react",
+    description:
+      "Add, remove, or list reactions on a Discord message. Accepts Unicode emojis (e.g. '🔥', '👍') or custom emojis ('name:id' or '<:name:id>' from discord_emojis). Supports super-reactions (burst).",
+    inputSchema: {
+      type: "object",
+      properties: {
+        channel_id: { type: "string", description: "Channel or DM ID." },
+        message_id: { type: "string", description: "Target message ID." },
+        emoji: { type: "string", description: "Unicode emoji (e.g. '🔥') or custom emoji ('name:id' or '<:name:id>')." },
+        mode: {
+          type: "string",
+          enum: ["add", "remove", "list"],
+          description: "Action: 'add' (default), 'remove' your reaction, or 'list' users who reacted.",
+        },
+        burst: { type: "boolean", description: "Use a Nitro super-reaction (default false)." },
+      },
+      required: ["channel_id", "message_id", "emoji"],
+      additionalProperties: false,
+    },
+    annotations: RW,
+  },
+  {
+    name: "discord_pin_message",
+    description: "Pin or unpin a message in a Discord channel or DM.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        channel_id: { type: "string", description: "Channel or DM ID." },
+        message_id: { type: "string", description: "Message ID to pin or unpin." },
+        unpin: { type: "boolean", description: "Set true to unpin instead of pin (default false)." },
+      },
+      required: ["channel_id", "message_id"],
+      additionalProperties: false,
+    },
+    annotations: RW,
+  },
+  {
+    name: "discord_send_poll",
+    description: "Create a native interactive Discord poll in any channel or DM.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        channel_id: { type: "string", description: "Destination channel or DM ID." },
+        question: { type: "string", description: "Poll question text." },
+        answers: {
+          type: "array",
+          minItems: 2,
+          maxItems: 10,
+          description: "List of 2 to 10 answer choices (strings or objects { text, emoji? }).",
+          items: {
+            oneOf: [
+              { type: "string" },
+              {
+                type: "object",
+                properties: {
+                  text: { type: "string" },
+                  emoji: { type: "string", description: "Optional Unicode emoji or 'name:id'." },
+                },
+                required: ["text"],
+                additionalProperties: false,
+              },
+            ],
+          },
+        },
+        duration_hours: { type: "integer", minimum: 1, maximum: 768, description: "Poll duration in hours (default 24, max 768)." },
+        allow_multiselect: { type: "boolean", description: "Allow voters to pick multiple answers (default false)." },
+        content: { type: "string", description: "Optional message text above the poll." },
+      },
+      required: ["channel_id", "question", "answers"],
+      additionalProperties: false,
+    },
+    annotations: RW,
+  },
+  {
+    name: "discord_create_thread",
+    description: "Create a new thread in a channel (either attached to an existing message_id, or standalone / forum post).",
+    inputSchema: {
+      type: "object",
+      properties: {
+        channel_id: { type: "string", description: "Parent channel or forum ID." },
+        name: { type: "string", description: "Thread title (max 100 chars)." },
+        message_id: { type: "string", description: "Optional existing message ID to start the thread from." },
+        initial_message: { type: "string", description: "Optional initial message text (for forum posts)." },
+        is_private: { type: "boolean", description: "Create a private thread (default false, ignored if message_id is set)." },
+        auto_archive_duration: {
+          type: "integer",
+          enum: [60, 1440, 4320, 10080],
+          description: "Auto-archive minutes: 60 (1h), 1440 (24h, default), 4320 (3d), 10080 (7d).",
+        },
+      },
+      required: ["channel_id", "name"],
+      additionalProperties: false,
+    },
+    annotations: RW,
+  },
+  {
+    name: "discord_open_dm",
+    description: "Open or retrieve the DM channel_id with any Discord user by user_id (useful when the DM is not yet in recent DMs).",
+    inputSchema: {
+      type: "object",
+      properties: {
+        user_id: { type: "string", description: "Target user ID." },
+      },
+      required: ["user_id"],
+      additionalProperties: false,
+    },
+    annotations: RW,
+  },
+  {
+    name: "discord_typing",
+    description: "Trigger the 'is typing...' indicator in a Discord channel or DM (~10 seconds).",
+    inputSchema: {
+      type: "object",
+      properties: {
+        channel_id: { type: "string", description: "Channel or DM ID." },
+      },
+      required: ["channel_id"],
+      additionalProperties: false,
+    },
+    annotations: RW,
+  },
+
+  // --- Emojis & Stickers ---
+  {
+    name: "discord_emojis",
+    description:
+      "List available custom emojis across ALL your Discord servers (or one specific guild_id), with optional name search. Returns ready-to-use <:name:id> / <a:name:id> syntax and reaction codes.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        guild_id: { type: "string", description: "Optional server ID to list emojis from one server." },
+        query: { type: "string", description: "Optional substring filter on emoji name or server name." },
+        limit: { type: "integer", minimum: 1, maximum: 300, description: "Max emojis to return (default 100)." },
+        refresh: { type: "boolean", description: "When guild_id is set, fetch live from Discord API instead of local cache." },
+      },
+      additionalProperties: false,
+    },
+    annotations: RO,
+  },
+  {
+    name: "discord_create_emoji",
+    description:
+      "Upload a new custom emoji (PNG, JPG, WEBP, or animated GIF; max 256 KB recommended by Discord) to a Discord server from a local file path or http(s):// image URL.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        guild_id: { type: "string", description: "Target server ID (requires Create Expressions / Manage Emojis permission)." },
+        name: { type: "string", description: "Emoji name (2-32 alphanumeric/underscore characters)." },
+        image: { type: "string", description: "Local file path, http(s):// image URL, or data:image/... URI." },
+        roles: { type: "array", items: { type: "string" }, description: "Optional role IDs allowed to use this emoji." },
+      },
+      required: ["guild_id", "name", "image"],
+      additionalProperties: false,
+    },
+    annotations: RW,
+  },
+  {
+    name: "discord_delete_emoji",
+    description: "Delete a custom emoji from a Discord server.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        guild_id: { type: "string", description: "Server ID." },
+        emoji_id: { type: "string", description: "Emoji ID to delete." },
+      },
+      required: ["guild_id", "emoji_id"],
+      additionalProperties: false,
+    },
+    annotations: DEL,
+  },
+  {
+    name: "discord_stickers",
+    description: "List available custom stickers across your Discord servers (or one guild_id), returning sticker_id values usable with discord_send.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        guild_id: { type: "string", description: "Optional server ID filter." },
+        query: { type: "string", description: "Optional substring filter on sticker name, tags, or server." },
+        limit: { type: "integer", minimum: 1, maximum: 200, description: "Max stickers to return (default 80)." },
+      },
+      additionalProperties: false,
+    },
+    annotations: RO,
+  },
+
+  // --- Profile, Avatar, Banner, Nickname & Status ---
+  {
+    name: "discord_update_profile",
+    description:
+      "Update your Discord profile picture (avatar), banner, display name (global_name), bio, pronouns, accent color, or per-server nickname/avatar/banner/bio (when guild_id is provided). Accepts a local image path, an http(s):// image URL, or null to clear.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        guild_id: { type: "string", description: "Optional server ID to edit your per-server profile instead of global profile." },
+        avatar: {
+          type: ["string", "null"],
+          description: "Local image path (PNG/JPG/WEBP/GIF), http(s):// URL, data URI, or null to remove avatar.",
+        },
+        banner: {
+          type: ["string", "null"],
+          description: "Local image path (PNG/JPG/WEBP/GIF), http(s):// URL, data URI, or null to remove banner (Nitro).",
+        },
+        global_name: { type: ["string", "null"], description: "Global display name (ignored if guild_id is set)." },
+        nickname: { type: ["string", "null"], description: "Server nickname (used when guild_id is set; null resets nickname)." },
+        bio: { type: "string", description: "Profile bio text (max 190 chars)." },
+        pronouns: { type: "string", description: "Global profile pronouns (max 40 chars)." },
+        accent_color: { type: ["integer", "null"], description: "Global banner accent color as 24-bit integer (e.g. 0x5865F2 = 5793266)." },
+      },
+      additionalProperties: false,
+    },
+    annotations: RW,
+  },
+  {
+    name: "discord_set_status",
+    description: "Update your Discord online status (online, idle, dnd, invisible) and/or custom status text & emoji.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        status: { type: "string", enum: ["online", "idle", "dnd", "invisible"], description: "Presence status." },
+        text: { type: "string", description: "Custom status text." },
+        emoji_name: { type: "string", description: "Optional Unicode emoji (e.g. '🚀') or custom emoji name." },
+        emoji_id: { type: "string", description: "Optional custom emoji ID (when using a server emoji)." },
+        expires_at: { type: "string", description: "Optional ISO-8601 expiration timestamp for the custom status." },
+        clear_custom_status: { type: "boolean", description: "Set true to clear your custom status." },
+      },
+      additionalProperties: false,
+    },
+    annotations: RW,
+  },
+
+  // --- Server Admin & Notes ---
+  {
+    name: "discord_manage_role",
+    description: "Add or remove a role from a member in a Discord server (requires Manage Roles permission).",
+    inputSchema: {
+      type: "object",
+      properties: {
+        guild_id: { type: "string", description: "Server ID." },
+        user_id: { type: "string", description: "Target member user ID." },
+        role_id: { type: "string", description: "Role ID (from discord_guild_info)." },
+        remove: { type: "boolean", description: "Set true to remove the role instead of adding it (default false)." },
+      },
+      required: ["guild_id", "user_id", "role_id"],
+      additionalProperties: false,
+    },
+    annotations: RW,
+  },
+  {
+    name: "discord_create_invite",
+    description: "Create a Discord invite link for a channel.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        channel_id: { type: "string", description: "Channel ID to create the invite for." },
+        max_age: { type: "integer", minimum: 0, maximum: 604800, description: "Expiry in seconds (0 = never, default 86400 = 24h)." },
+        max_uses: { type: "integer", minimum: 0, maximum: 100, description: "Max uses (0 = unlimited, default 0)." },
+        temporary: { type: "boolean", description: "Grant temporary membership (default false)." },
+      },
+      required: ["channel_id"],
+      additionalProperties: false,
+    },
+    annotations: RW,
+  },
+  {
+    name: "discord_create_channel",
+    description: "Create a new channel (text, voice, forum, news, stage, or category) in a Discord server.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        guild_id: { type: "string", description: "Server ID." },
+        name: { type: "string", description: "New channel name." },
+        kind: { type: "string", enum: ["text", "voice", "category", "news", "stage", "forum"], description: "Channel type (default text)." },
+        topic: { type: "string", description: "Optional channel topic." },
+        parent_id: { type: "string", description: "Optional category ID to place the channel under." },
+        nsfw: { type: "boolean", description: "Mark channel as NSFW (default false)." },
+      },
+      required: ["guild_id", "name"],
+      additionalProperties: false,
+    },
+    annotations: RW,
   },
   {
     name: "discord_notes",
-    description:
-      "List or read saved local Discord summary notes from ~/Documents/discord-notes/notes/.",
+    description: "List or read saved local Discord summary notes from ~/Documents/discord-notes/notes/.",
     inputSchema: {
       type: "object",
       properties: {
-        note_name: {
-          type: "string",
-          description: "Optional filename (with or without .md) to read. Omit to list all saved notes.",
-        },
+        note_name: { type: "string", description: "Optional filename (with or without .md) to read. Omit to list all notes." },
       },
       additionalProperties: false,
     },
-    annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: false },
+    annotations: RO,
   },
 ];
+
+// ---------------------------------------------------------------------------
+// Media helpers (local files + URLs -> Buffer / Data URI)
+// ---------------------------------------------------------------------------
+function detectMime(buf, filename = "", fallback = "application/octet-stream") {
+  if (buf && buf.length >= 12) {
+    if (buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47) return "image/png";
+    if (buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff) return "image/jpeg";
+    if (buf[0] === 0x47 && buf[1] === 0x49 && buf[2] === 0x46 && buf[3] === 0x38) return "image/gif";
+    if (
+      buf[0] === 0x52 && buf[1] === 0x49 && buf[2] === 0x46 && buf[3] === 0x46 &&
+      buf[8] === 0x57 && buf[9] === 0x45 && buf[10] === 0x42 && buf[11] === 0x50
+    ) {
+      return "image/webp";
+    }
+    if (buf[0] === 0x25 && buf[1] === 0x50 && buf[2] === 0x44 && buf[3] === 0x46) return "application/pdf";
+  }
+  const ext = path.extname(filename).toLowerCase();
+  const map = {
+    ".png": "image/png",
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".gif": "image/gif",
+    ".webp": "image/webp",
+    ".svg": "image/svg+xml",
+    ".mp4": "video/mp4",
+    ".webm": "video/webm",
+    ".mov": "video/quicktime",
+    ".mp3": "audio/mpeg",
+    ".ogg": "audio/ogg",
+    ".wav": "audio/wav",
+    ".pdf": "application/pdf",
+    ".txt": "text/plain; charset=utf-8",
+    ".md": "text/markdown; charset=utf-8",
+    ".json": "application/json",
+    ".zip": "application/zip",
+  };
+  return map[ext] || fallback;
+}
+
+async function loadMediaBuffer(source, maxBytes = MAX_ATTACHMENT_BYTES) {
+  const s = String(source || "").trim();
+  if (!s) throw new Error("Empty file path or URL.");
+
+  if (/^https?:\/\//i.test(s)) {
+    const res = await fetch(s, { signal: AbortSignal.timeout(30_000) });
+    if (!res.ok) throw new Error(`Failed to download ${s} (HTTP ${res.status}).`);
+    const ab = await res.arrayBuffer();
+    const buf = Buffer.from(ab);
+    if (buf.length > maxBytes) throw new Error(`Downloaded file exceeds limit (${buf.length} > ${maxBytes} bytes).`);
+    const urlPath = new URL(s).pathname;
+    const rawName = path.basename(urlPath) || "file";
+    const headerMime = (res.headers.get("content-type") || "").split(";")[0].trim();
+    const mime = detectMime(buf, rawName, headerMime || "application/octet-stream");
+    const ext = mime.startsWith("image/") && !path.extname(rawName) ? "." + mime.split("/")[1].replace("jpeg", "jpg") : "";
+    return { buffer: buf, filename: rawName + ext, mime };
+  }
+
+  const resolved = path.resolve(s.replace(/^~(?=[\\/]|$)/, os.homedir()));
+  if (!fs.existsSync(resolved)) throw new Error(`Local file not found: ${resolved}`);
+  const st = fs.statSync(resolved);
+  if (!st.isFile()) throw new Error(`Not a regular file: ${resolved}`);
+  if (st.size > maxBytes) throw new Error(`File exceeds limit (${st.size} > ${maxBytes} bytes): ${resolved}`);
+  const buffer = fs.readFileSync(resolved);
+  const filename = path.basename(resolved);
+  const mime = detectMime(buffer, filename);
+  return { buffer, filename, mime };
+}
+
+async function toImageDataUri(input) {
+  if (input === null) return null;
+  if (input === undefined) return undefined;
+  const s = String(input).trim();
+  if (!s) return null;
+  if (s.startsWith("data:image/")) return s;
+  const { buffer, mime } = await loadMediaBuffer(s, MAX_IMAGE_DATA_URI_BYTES);
+  const imgMime = mime.startsWith("image/") ? mime : "image/png";
+  return `data:${imgMime};base64,${buffer.toString("base64")}`;
+}
 
 // ---------------------------------------------------------------------------
 // Local notes helper
@@ -321,16 +706,14 @@ function handleLocalNotes(noteName) {
   }
   const base = path.basename(clean).endsWith(".md") ? path.basename(clean) : path.basename(clean) + ".md";
   const target = path.join(dir, base);
-  if (!fs.existsSync(target)) {
-    return { ok: false, error: `Note not found: ${base}` };
-  }
+  if (!fs.existsSync(target)) return { ok: false, error: `Note not found: ${base}` };
   return { ok: true, text: `# ${base}\n\n${fs.readFileSync(target, "utf8")}` };
 }
 
 // ---------------------------------------------------------------------------
-// Tool -> Bridge payload mapping
+// Tool -> Bridge payload mapping (async for media/file encoding)
 // ---------------------------------------------------------------------------
-function toolToPayload(toolName, args = {}) {
+async function toolToPayload(toolName, args = {}) {
   const a = args && typeof args === "object" ? args : {};
   switch (toolName) {
     case "discord_me":
@@ -340,18 +723,11 @@ function toolToPayload(toolName, args = {}) {
     case "discord_dms":
       return { action: "dms", limit: a.limit };
     case "discord_channels":
-      return { action: "channels", guildId: a.guild_id };
+      return { action: "channels", guildId: a.guild_id, includeVoice: Boolean(a.include_voice) };
     case "discord_members":
       return { action: "members", query: a.query, guildId: a.guild_id, limit: a.limit };
     case "discord_read":
-      return {
-        action: "read",
-        channelId: a.channel_id,
-        limit: a.limit,
-        before: a.before,
-        after: a.after,
-        around: a.around,
-      };
+      return { action: "read", channelId: a.channel_id, limit: a.limit, before: a.before, after: a.after, around: a.around };
     case "discord_search_guild":
       return {
         action: "search_guild",
@@ -371,12 +747,110 @@ function toolToPayload(toolName, args = {}) {
         has: a.has,
         offset: a.offset,
       };
+    case "discord_pins":
+      return { action: "pins", channelId: a.channel_id };
+    case "discord_user_profile":
+      return { action: "user_profile", userId: a.user_id, guildId: a.guild_id };
+    case "discord_guild_info":
+      return { action: "guild_info", guildId: a.guild_id };
     case "discord_send":
       return {
         action: "send",
         channelId: a.channel_id,
         content: a.content,
         replyTo: a.reply_to,
+        stickerIds: a.sticker_ids,
+        suppressEmbeds: Boolean(a.suppress_embeds),
+      };
+    case "discord_edit_message":
+      return { action: "edit_message", channelId: a.channel_id, messageId: a.message_id, content: a.content };
+    case "discord_delete_message":
+      return { action: "delete_message", channelId: a.channel_id, messageId: a.message_id };
+    case "discord_react":
+      return {
+        action: "react",
+        channelId: a.channel_id,
+        messageId: a.message_id,
+        emoji: a.emoji,
+        mode: a.mode || "add",
+        burst: Boolean(a.burst),
+      };
+    case "discord_pin_message":
+      return { action: "pin_message", channelId: a.channel_id, messageId: a.message_id, unpin: Boolean(a.unpin) };
+    case "discord_send_poll":
+      return {
+        action: "send_poll",
+        channelId: a.channel_id,
+        question: a.question,
+        answers: a.answers,
+        durationHours: a.duration_hours,
+        allowMultiselect: Boolean(a.allow_multiselect),
+        content: a.content,
+      };
+    case "discord_create_thread":
+      return {
+        action: "create_thread",
+        channelId: a.channel_id,
+        name: a.name,
+        messageId: a.message_id,
+        initialMessage: a.initial_message,
+        isPrivate: Boolean(a.is_private),
+        autoArchiveDuration: a.auto_archive_duration,
+      };
+    case "discord_open_dm":
+      return { action: "open_dm", userId: a.user_id };
+    case "discord_typing":
+      return { action: "typing", channelId: a.channel_id };
+    case "discord_emojis":
+      return { action: "emojis", guildId: a.guild_id, query: a.query, limit: a.limit, refresh: Boolean(a.refresh) };
+    case "discord_create_emoji": {
+      const imageDataUri = await toImageDataUri(a.image);
+      return { action: "create_emoji", guildId: a.guild_id, name: a.name, imageDataUri, roles: a.roles };
+    }
+    case "discord_delete_emoji":
+      return { action: "delete_emoji", guildId: a.guild_id, emojiId: a.emoji_id };
+    case "discord_stickers":
+      return { action: "stickers", guildId: a.guild_id, query: a.query, limit: a.limit };
+    case "discord_update_profile": {
+      const p = { action: "update_profile", guildId: a.guild_id };
+      if (a.avatar !== undefined) p.avatarDataUri = await toImageDataUri(a.avatar);
+      if (a.banner !== undefined) p.bannerDataUri = await toImageDataUri(a.banner);
+      if (a.global_name !== undefined) p.globalName = a.global_name;
+      if (a.nickname !== undefined) p.nickname = a.nickname;
+      if (a.bio !== undefined) p.bio = a.bio;
+      if (a.pronouns !== undefined) p.pronouns = a.pronouns;
+      if (a.accent_color !== undefined) p.accentColor = a.accent_color;
+      return p;
+    }
+    case "discord_set_status":
+      return {
+        action: "set_status",
+        status: a.status,
+        text: a.text,
+        emojiName: a.emoji_name,
+        emojiId: a.emoji_id,
+        expiresAt: a.expires_at,
+        clearCustomStatus: Boolean(a.clear_custom_status),
+      };
+    case "discord_manage_role":
+      return { action: "manage_role", guildId: a.guild_id, userId: a.user_id, roleId: a.role_id, remove: Boolean(a.remove) };
+    case "discord_create_invite":
+      return {
+        action: "create_invite",
+        channelId: a.channel_id,
+        maxAge: a.max_age,
+        maxUses: a.max_uses,
+        temporary: Boolean(a.temporary),
+      };
+    case "discord_create_channel":
+      return {
+        action: "create_channel",
+        guildId: a.guild_id,
+        name: a.name,
+        kind: a.kind,
+        topic: a.topic,
+        parentId: a.parent_id,
+        nsfw: a.nsfw,
       };
     default:
       return null;
@@ -461,38 +935,14 @@ function startHub() {
         const idx = queued.findIndex((q) => q.id === id);
         if (idx >= 0) queued.splice(idx, 1);
         inflight.delete(id);
-        resolve({ ok: false, error: "Discord plugin bridge timed out after 40s." });
+        resolve({ ok: false, error: "Discord plugin bridge timed out after 45s." });
       }, QUERY_TIMEOUT_MS);
       queued.push({ id, payload, resolve, timer });
       flushQueue();
     });
   }
 
-  async function executeTool(name, args) {
-    if (name === "discord_status") {
-      const sunbird = isSunbirdConnected();
-      const age = lastSunbirdPollAt ? Math.round((Date.now() - lastSunbirdPollAt) / 1000) : null;
-      let vencord = false;
-      if (!sunbird) {
-        const probe = await queryVencordFallback({ action: "me" });
-        vencord = Boolean(probe && probe.ok);
-      }
-      const lines = [
-        `Discord MCP Hub: running on http://${HUB_HOST}:${HUB_PORT}`,
-        `Sunbird (Discord Phoenix): ${sunbird ? `connected (waiters=${waiters.length}, last seen ${age}s ago)` : "not connected"}`,
-        `Vencord (Electron Discord): ${vencord ? "connected" : "not detected"}`,
-        `Ready: ${sunbird || vencord ? "yes" : "no — open Discord Phoenix via Sunbird with " + PLUGIN_FILENAME + " installed"}`,
-      ];
-      return { ok: true, text: lines.join("\n") };
-    }
-
-    if (name === "discord_notes") {
-      return handleLocalNotes(args && args.note_name);
-    }
-
-    const payload = toolToPayload(name, args);
-    if (!payload) return { ok: false, error: `Unknown Discord tool: ${name}` };
-
+  async function dispatchBridge(payload) {
     const sunbirdRes = await dispatchToSunbird(payload);
     if (sunbirdRes !== null) return sunbirdRes;
 
@@ -507,6 +957,133 @@ function startHub() {
     };
   }
 
+  // Native 3-step Discord attachment upload (raw bytes uploaded directly from Node.js to Discord's signed URL)
+  async function handleSendFiles(args) {
+    const a = args && typeof args === "object" ? args : {};
+    const channelId = String(a.channel_id || "").trim();
+    if (!channelId) return { ok: false, error: "Missing channel_id." };
+
+    const specs = [];
+    if (Array.isArray(a.files) && a.files.length > 0) {
+      for (const f of a.files.slice(0, 10)) {
+        specs.push({ path: f.path, filename: f.filename, description: f.description, spoiler: Boolean(f.spoiler) });
+      }
+    } else if (a.file_path) {
+      specs.push({ path: a.file_path, filename: a.filename, description: a.description, spoiler: Boolean(a.spoiler) });
+    }
+    if (specs.length === 0) return { ok: false, error: "Provide file_path or a non-empty files array." };
+
+    // 1. Load file buffers in Node.js
+    const loaded = [];
+    for (let i = 0; i < specs.length; i++) {
+      const item = await loadMediaBuffer(specs[i].path, MAX_ATTACHMENT_BYTES);
+      let finalName = String(specs[i].filename || item.filename || `file_${i}`).replace(/[\\/]/g, "_");
+      if (specs[i].spoiler && !finalName.startsWith("SPOILER_")) finalName = "SPOILER_" + finalName;
+      loaded.push({
+        id: String(i),
+        filename: finalName,
+        description: specs[i].description ? String(specs[i].description) : undefined,
+        mime: item.mime,
+        buffer: item.buffer,
+      });
+    }
+
+    // 2. Ask Sunbird to request signed GCS upload URLs from Discord
+    const reqUrls = await dispatchBridge({
+      action: "request_upload_urls",
+      channelId,
+      files: loaded.map((f) => ({ id: f.id, filename: f.filename, file_size: f.buffer.length })),
+    });
+    if (!reqUrls.ok) return reqUrls;
+
+    let parsed;
+    try {
+      parsed = JSON.parse(reqUrls.text || "{}");
+    } catch {
+      return { ok: false, error: "Unexpected response from Discord /attachments endpoint." };
+    }
+    const slots = Array.isArray(parsed.attachments) ? parsed.attachments : [];
+    if (slots.length !== loaded.length) {
+      return { ok: false, error: `Discord returned ${slots.length} upload slots for ${loaded.length} files.` };
+    }
+
+    // 3. Upload raw bytes directly to Discord's pre-signed upload URLs
+    const attachments = [];
+    for (let i = 0; i < loaded.length; i++) {
+      const file = loaded[i];
+      const slot = slots.find((s) => String(s.id) === file.id) || slots[i];
+      if (!slot || !slot.upload_url || !slot.upload_filename) {
+        return { ok: false, error: `Missing upload_url for ${file.filename}.` };
+      }
+      const putRes = await fetch(slot.upload_url, {
+        method: "PUT",
+        headers: {
+          "Content-Type": file.mime,
+          "Content-Length": String(file.buffer.length),
+        },
+        body: file.buffer,
+        signal: AbortSignal.timeout(60_000),
+      });
+      if (!putRes.ok) {
+        const errText = await putRes.text().catch(() => "");
+        return { ok: false, error: `Upload failed for ${file.filename} (HTTP ${putRes.status}): ${errText.slice(0, 200)}` };
+      }
+      const att = {
+        id: file.id,
+        filename: file.filename,
+        uploaded_filename: slot.upload_filename,
+      };
+      if (file.description) att.description = file.description;
+      attachments.push(att);
+    }
+
+    // 4. Send the message referencing uploaded_filename(s)
+    return await dispatchBridge({
+      action: "send",
+      channelId,
+      content: a.content || "",
+      replyTo: a.reply_to || "",
+      attachments,
+    });
+  }
+
+  async function executeTool(name, args) {
+    try {
+      if (name === "discord_status") {
+        const sunbird = isSunbirdConnected();
+        const age = lastSunbirdPollAt ? Math.round((Date.now() - lastSunbirdPollAt) / 1000) : null;
+        let vencord = false;
+        if (!sunbird) {
+          const probe = await queryVencordFallback({ action: "me" });
+          vencord = Boolean(probe && probe.ok);
+        }
+        const lines = [
+          `Discord MCP Hub: running (${PACKAGE_NAME} v${SERVER_VERSION}) on http://${HUB_HOST}:${HUB_PORT}`,
+          `Sunbird (Discord Phoenix): ${sunbird ? `connected (waiters=${waiters.length}, last seen ${age}s ago)` : "not connected"}`,
+          `Vencord (Electron Discord): ${vencord ? "connected" : "not detected"}`,
+          `Tools available: ${TOOLS.length}`,
+          `Ready: ${sunbird || vencord ? "yes" : "no — open Discord Phoenix via Sunbird with " + PLUGIN_FILENAME + " installed"}`,
+        ];
+        return { ok: true, text: lines.join("\n") };
+      }
+
+      if (name === "discord_notes") {
+        return handleLocalNotes(args && args.note_name);
+      }
+
+      if (name === "discord_send_file") {
+        return await handleSendFiles(args);
+      }
+
+      const payload = await toolToPayload(name, args);
+      if (!payload) return { ok: false, error: `Unknown Discord tool: ${name}` };
+
+      return await dispatchBridge(payload);
+    } catch (err) {
+      return { ok: false, error: (err && err.message) || String(err) };
+    }
+  }
+
   async function handleJsonRpcMessage(msg) {
     if (!msg || typeof msg !== "object" || msg.jsonrpc !== "2.0") {
       return {
@@ -518,12 +1095,8 @@ function startHub() {
     const { id, method, params } = msg;
     const isNotification = id === undefined;
 
-    if (method === "notifications/initialized" || method === "notifications/cancelled") {
-      return null;
-    }
-    if (method === "ping") {
-      return isNotification ? null : { jsonrpc: "2.0", id, result: {} };
-    }
+    if (method === "notifications/initialized" || method === "notifications/cancelled") return null;
+    if (method === "ping") return isNotification ? null : { jsonrpc: "2.0", id, result: {} };
     if (method === "initialize") {
       const requested =
         params && typeof params.protocolVersion === "string" ? params.protocolVersion : PROTOCOL_VERSIONS[0];
@@ -536,13 +1109,11 @@ function startHub() {
           capabilities: { tools: { listChanged: false } },
           serverInfo: { name: PACKAGE_NAME, version: SERVER_VERSION },
           instructions:
-            "Local Discord MCP server connected to the user's running Discord client via Sunbird (Phoenix) or Vencord. Start with discord_me, discord_guilds, discord_dms, or discord_members to discover IDs, then use discord_read, discord_search_guild, discord_search_channel, or discord_send.",
+            "Full-featured local Discord MCP server connected to the user's running Discord client via Sunbird (Phoenix) or Vencord. Supports reading/searching messages, sending messages/files/polls/threads, managing reactions/pins/emojis/stickers/roles/invites, and updating profile picture, banner, bio, nickname, and status.",
         },
       };
     }
-    if (method === "tools/list") {
-      return { jsonrpc: "2.0", id, result: { tools: TOOLS } };
-    }
+    if (method === "tools/list") return { jsonrpc: "2.0", id, result: { tools: TOOLS } };
     if (method === "tools/call") {
       const toolName = params && typeof params.name === "string" ? params.name : "";
       const toolArgs = (params && params.arguments) || {};
@@ -618,6 +1189,7 @@ function startHub() {
           ok: true,
           server: PACKAGE_NAME,
           version: SERVER_VERSION,
+          tools: TOOLS.length,
           sunbirdConnected: isSunbirdConnected(),
           waiters: waiters.length,
           lastPollAgeSec: lastSunbirdPollAt ? Math.round((Date.now() - lastSunbirdPollAt) / 1000) : null,
@@ -721,6 +1293,12 @@ function startHub() {
         return;
       }
 
+      if (req.method === "POST" && urlPath === "/shutdown") {
+        sendJson(res, 200, { ok: true });
+        setTimeout(() => process.exit(0), 50);
+        return;
+      }
+
       sendJson(res, 404, { error: "Not found" });
     } catch (err) {
       sendJson(res, 500, { error: (err && err.message) || String(err) });
@@ -737,7 +1315,7 @@ function startHub() {
 }
 
 // ---------------------------------------------------------------------------
-// Stdio MCP Proxy (auto-starts shared local hub on 127.0.0.1:47622)
+// Stdio MCP Proxy (auto-starts/upgrades shared local hub on 127.0.0.1:47622)
 // ---------------------------------------------------------------------------
 async function fetchHubHealth() {
   try {
@@ -752,7 +1330,13 @@ async function fetchHubHealth() {
 }
 
 async function ensureHubRunning() {
-  if (await fetchHubHealth()) return true;
+  const health = await fetchHubHealth();
+  if (health) {
+    // Auto-upgrade an older running hub version cleanly
+    if (health.version === SERVER_VERSION) return true;
+    await fetch(`http://${HUB_HOST}:${HUB_PORT}/shutdown`, { method: "POST" }).catch(() => {});
+    await new Promise((r) => setTimeout(r, 250));
+  }
   const child = spawn(process.execPath, [__filename, "--hub"], {
     detached: true,
     stdio: "ignore",
@@ -781,7 +1365,7 @@ async function callHubTool(name, args) {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ name, arguments: args || {} }),
-      signal: AbortSignal.timeout(QUERY_TIMEOUT_MS + 5_000),
+      signal: AbortSignal.timeout(QUERY_TIMEOUT_MS + 30_000),
     });
     return await res.json();
   } catch (err) {
@@ -830,7 +1414,7 @@ function startStdio() {
           capabilities: { tools: { listChanged: false } },
           serverInfo: { name: PACKAGE_NAME, version: SERVER_VERSION },
           instructions:
-            "Local Discord MCP server connected to the user's running Discord client via Sunbird (Phoenix) or Vencord. Start with discord_me, discord_guilds, discord_dms, or discord_members to discover IDs, then use discord_read, discord_search_guild, discord_search_channel, or discord_send.",
+            "Full-featured local Discord MCP server connected to the user's running Discord client via Sunbird (Phoenix) or Vencord. Supports reading/searching messages, sending messages/files/polls/threads, managing reactions/pins/emojis/stickers/roles/invites, and updating profile picture, banner, bio, nickname, and status.",
         },
       });
       return;
@@ -958,43 +1542,12 @@ function getMcpClientTargets() {
       file: path.join(home, ".gemini", "config", "mcp_config.json"),
       extra: { disabled: false },
     },
-    {
-      name: "Gemini CLI",
-      kind: "json",
-      key: "mcpServers",
-      file: path.join(home, ".gemini", "settings.json"),
-    },
-    {
-      name: "Claude Code",
-      kind: "json",
-      key: "mcpServers",
-      file: path.join(home, ".claude.json"),
-      extra: { type: "stdio" },
-    },
-    {
-      name: "Claude Desktop",
-      kind: "json",
-      key: "mcpServers",
-      file: path.join(appData, "Claude", "claude_desktop_config.json"),
-    },
-    {
-      name: "Cursor",
-      kind: "json",
-      key: "mcpServers",
-      file: path.join(home, ".cursor", "mcp.json"),
-    },
-    {
-      name: "VS Code",
-      kind: "json",
-      key: "servers",
-      file: path.join(appData, "Code", "User", "mcp.json"),
-      extra: { type: "stdio" },
-    },
-    {
-      name: "Codex",
-      kind: "toml",
-      file: path.join(home, ".codex", "config.toml"),
-    },
+    { name: "Gemini CLI", kind: "json", key: "mcpServers", file: path.join(home, ".gemini", "settings.json") },
+    { name: "Claude Code", kind: "json", key: "mcpServers", file: path.join(home, ".claude.json"), extra: { type: "stdio" } },
+    { name: "Claude Desktop", kind: "json", key: "mcpServers", file: path.join(appData, "Claude", "claude_desktop_config.json") },
+    { name: "Cursor", kind: "json", key: "mcpServers", file: path.join(home, ".cursor", "mcp.json") },
+    { name: "VS Code", kind: "json", key: "servers", file: path.join(appData, "Code", "User", "mcp.json"), extra: { type: "stdio" } },
+    { name: "Codex", kind: "toml", file: path.join(home, ".codex", "config.toml") },
   ];
 }
 
@@ -1007,7 +1560,6 @@ function writeFileAtomic(filePath, content) {
 function updateJsonClient(target, serverScript, remove) {
   if (!fs.existsSync(target.file)) return "skipped (not installed)";
   let raw = fs.readFileSync(target.file, "utf8");
-  // Strip UTF-8 BOM if present
   if (raw.charCodeAt(0) === 0xfeff) raw = raw.slice(1);
   let data;
   try {
@@ -1026,9 +1578,7 @@ function updateJsonClient(target, serverScript, remove) {
     return "not present";
   }
 
-  if (!data[target.key] || typeof data[target.key] !== "object") {
-    data[target.key] = {};
-  }
+  if (!data[target.key] || typeof data[target.key] !== "object") data[target.key] = {};
   data[target.key][SERVER_NAME] = {
     ...(target.extra || {}),
     command: "node",
@@ -1078,9 +1628,8 @@ function updateCodexToml(filePath, serverScript, remove) {
 }
 
 async function runInstall() {
-  console.log(`\nInstalling ${PACKAGE_NAME} v${SERVER_VERSION}...\n`);
+  console.log(`\nInstalling ${PACKAGE_NAME} v${SERVER_VERSION} (${TOOLS.length} tools)...\n`);
 
-  // 1. Copy runtime script + plugin into permanent local directory (~/.discord-phoenix-mcp)
   fs.mkdirSync(INSTALL_DIR, { recursive: true });
   const installedScript = path.join(INSTALL_DIR, "discord-phoenix-mcp.mjs");
   if (path.resolve(__filename) !== path.resolve(installedScript)) {
@@ -1093,7 +1642,6 @@ async function runInstall() {
   }
   console.log(`[runtime] ${installedScript}`);
 
-  // 2. Install Sunbird plugin into every detected Sunbird home
   console.log("\n[Sunbird plugin]");
   let installedPluginCount = 0;
   if (!bundledPlugin) {
@@ -1105,11 +1653,8 @@ async function runInstall() {
       fs.mkdirSync(pluginDir, { recursive: true });
       const dest = path.join(pluginDir, PLUGIN_FILENAME);
       fs.copyFileSync(bundledPlugin, dest);
-      // Remove legacy bridge file if present to avoid duplicate port polling
       const legacy = path.join(pluginDir, LEGACY_PLUGIN_FILENAME);
-      if (fs.existsSync(legacy)) {
-        fs.unlinkSync(legacy);
-      }
+      if (fs.existsSync(legacy)) fs.unlinkSync(legacy);
       console.log(`  + Installed -> ${dest}`);
       installedPluginCount++;
     }
@@ -1120,7 +1665,6 @@ async function runInstall() {
     }
   }
 
-  // 3. Register MCP server across all detected AI clients
   console.log("\n[MCP clients]");
   for (const target of getMcpClientTargets()) {
     const status =
@@ -1131,7 +1675,6 @@ async function runInstall() {
     console.log(`  ${icon} ${target.name.padEnd(18)} : ${status}`);
   }
 
-  // 4. Start shared local hub so Sunbird can connect immediately
   const hubOk = await ensureHubRunning();
   console.log(`\n[Hub] http://${HUB_HOST}:${HUB_PORT}/mcp -> ${hubOk ? "running" : "could not start"}`);
   console.log("\nDone! Restart Discord (via Sunbird) if it was already open, and reload your AI clients.");
@@ -1158,6 +1701,8 @@ async function runUninstall() {
     console.log(`  - ${target.name.padEnd(18)} : ${status}`);
   }
 
+  await fetch(`http://${HUB_HOST}:${HUB_PORT}/shutdown`, { method: "POST" }).catch(() => {});
+
   if (fs.existsSync(INSTALL_DIR)) {
     fs.rmSync(INSTALL_DIR, { recursive: true, force: true });
     console.log(`\n[runtime] Removed ${INSTALL_DIR}`);
@@ -1172,7 +1717,7 @@ async function runStatus() {
     console.log("Tip: run `discord-phoenix-mcp --hub` or invoke any MCP client to auto-start it.");
     process.exit(1);
   }
-  console.log(`Hub: running (${health.server} v${health.version}) on http://${HUB_HOST}:${HUB_PORT}`);
+  console.log(`Hub: running (${health.server} v${health.version}, ${health.tools || TOOLS.length} tools) on http://${HUB_HOST}:${HUB_PORT}`);
   console.log(`Streamable HTTP MCP: http://${HUB_HOST}:${HUB_PORT}/mcp`);
   console.log(`Discovery manifest:  http://${HUB_HOST}:${HUB_PORT}/.well-known/mcp.json`);
   console.log(
@@ -1181,9 +1726,9 @@ async function runStatus() {
 }
 
 function showHelp() {
-  console.log(`${PACKAGE_NAME} v${SERVER_VERSION}
+  console.log(`${PACKAGE_NAME} v${SERVER_VERSION} (${TOOLS.length} tools)
 
-Local zero-dependency MCP server giving any AI agent live access to your Discord
+Local zero-dependency MCP server giving any AI agent full live access to your Discord
 client (Discord Phoenix via Sunbird, or Electron Discord via Vencord).
 
 Usage:
