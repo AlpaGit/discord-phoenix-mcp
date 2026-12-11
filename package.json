@@ -1,0 +1,42 @@
+{
+  "name": "discord-phoenix-mcp",
+  "version": "1.0.0",
+  "description": "Local zero-dependency MCP server giving any AI agent (Claude Code, Codex, Antigravity, Cursor, VS Code, Claude Desktop) live read/search/send access to Discord Phoenix via Sunbird — with zero tokens stored.",
+  "type": "module",
+  "license": "MIT",
+  "bin": {
+    "discord-phoenix-mcp": "./bin/discord-phoenix-mcp.mjs"
+  },
+  "files": [
+    "bin/",
+    "plugin/",
+    "README.md",
+    "LICENSE",
+    ".mcp.json",
+    "server.json"
+  ],
+  "engines": {
+    "node": ">=18.0.0"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/AlpaGit/discord-phoenix-mcp.git"
+  },
+  "homepage": "https://github.com/AlpaGit/discord-phoenix-mcp#readme",
+  "bugs": {
+    "url": "https://github.com/AlpaGit/discord-phoenix-mcp/issues"
+  },
+  "keywords": [
+    "mcp",
+    "model-context-protocol",
+    "discord",
+    "discord-phoenix",
+    "sunbird",
+    "vencord",
+    "claude-code",
+    "codex",
+    "antigravity",
+    "cursor",
+    "ai-agent"
+  ]
+}
